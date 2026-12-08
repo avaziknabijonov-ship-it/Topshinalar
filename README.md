@@ -51,3 +51,10 @@ Yangi sxema: `npm run db:generate`. Oldin qo‘llangan migratsiyalar o‘zgartir
 TBR — yuk mashinalari; OTR — maxsus texnika va kara; AGRO — qishloq xo‘jaligi; PCR — yengil avtomobillar. Eski kategoriya nomlari o‘qilganda TBR/OTR kodlariga moslanadi. Mahsulotlar o‘chirilmaydi. Admin tanlovi, katalog filtri va avtomatik tavsif/namuna rasm shu kodlar bilan ishlaydi. AGRO/PCR namuna tasvirlari Imagegen bilan yaratilgan umumiy shina tasvirlari, aniq model rasmi emas.
 
 AGRO rasmli texnika tanlash bo‘limiga traktor/kombayn kartasi sifatida qo‘shildi. Takroriy shina kategoriya kartalari olib tashlandi. Admin panel va katalogdagi TBR/OTR/AGRO/PCR tanlovi saqlandi. `public/assets/agro-field.webp` — Imagegen orqali yaratilgan keng formatli traktor va kombaynli dala sahnasi.
+
+## Xavfsizlik va deploy eslatmalari
+
+- **Admin ruxsati `oai-authenticated-user-*` sarlavhalariga tayanadi.** Bu faqat hosting platformasi shu sarlavhalarni o‘zi qo‘yib, mijozdan kelganlarini o‘chirib tashlagandagina xavfsiz. Kodni boshqa joyga (masalan, to‘g‘ridan-to‘g‘ri Cloudflare Workers + o‘z domeni) joylashtirsangiz, `/admin`, `/api/admin/*` va `/api/upload` ni Cloudflare Access yoki alohida login bilan yoping — aks holda sarlavhani soxtalashtirib admin bo‘lish mumkin.
+- **Migratsiya tartibi:** `0001_catalog_replica.sql` ni koddan oldin qo‘llang. Kod migratsiyasiz chiqsa ham katalog va admin endi ishlaydi (sync o‘chiq deb hisoblanadi), lekin bot sync migratsiyasiz ishlamaydi.
+- **So‘rov hajmi** `Content-Length` bo‘lmasa ham (chunked) cheklanadi: mijoz so‘rovi 16 KB, admin JSON 32 KB, rasm 6 MB.
+- **ID to‘qnashuvi:** boshqa turdagi yozuvga tegishli ID bilan saqlash endi `409` qaytaradi (oldin `ok:true` deb, hech narsa yozmasdi).
