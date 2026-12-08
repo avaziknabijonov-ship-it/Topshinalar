@@ -142,3 +142,23 @@ test('idempotent additive migration preserves legacy records, settings, inquirie
  sql.exec('BEGIN');sql.exec(fs.readFileSync('drizzle/0001_catalog_replica.sql','utf8').replaceAll('--> statement-breakpoint',''));sql.exec('COMMIT');
  assert.deepEqual(sql.prepare('SELECT * FROM records ORDER BY id').all(),before);assert.deepEqual(sql.prepare('SELECT * FROM catalog_replica ORDER BY source_product_id').all(),replicas);
 });
+
+test('catalog and admin still load when the 0001 sync migration has not been applied yet',async()=>{
+ sql.exec('ALTER TABLE catalog_replica RENAME TO catalog_replica_hidden');sql.exec('ALTER TABLE catalog_mode RENAME TO catalog_mode_hidden');
+ try{
+  const res=await routes.catalog.GET();assert.equal(res.status,200);assert.ok(Array.isArray((await res.json()).products));
+  assert.equal((await routes.admin.GET(request('GET'),params('products'))).status,200);
+  assert.equal((await routes.admin.POST(request('POST',{id:'bot-123',name:'Manual',size:'315/80 R22.5',category:'TBR'}),params('products'))).status,200);
+ }finally{sql.exec('ALTER TABLE catalog_replica_hidden RENAME TO catalog_replica');sql.exec('ALTER TABLE catalog_mode_hidden RENAME TO catalog_mode');}
+});
+test('an id owned by another record kind is reported as a conflict, not silently ignored',async()=>{
+ assert.equal((await routes.admin.POST(request('POST',{company:'TOPSHINALAR'}),params('settings'))).status,200);
+ const before=sql.prepare("SELECT kind,payload FROM records WHERE id='settings'").get();
+ const res=await routes.admin.POST(request('POST',{id:'settings',name:'Clash',size:'315/80 R22.5',category:'TBR'}),params('products'));
+ assert.equal(res.status,409);assert.deepEqual(sql.prepare("SELECT kind,payload FROM records WHERE id='settings'").get(),before);
+});
+test('body limits hold without Content-Length (chunked bodies)',async()=>{
+ const chunked=(size,owner)=>{const big=new TextEncoder().encode(JSON.stringify({name:'x'.repeat(size),phone:'+998901234567'}));const body=new ReadableStream({start(c){c.enqueue(big);c.close()}});return new Request('https://site.test/api',{method:'POST',duplex:'half',body,headers:{origin:'https://site.test','Content-Type':'application/json',...(owner?{'oai-authenticated-user-id':'owner-id','oai-authenticated-user-email':'owner@example.test'}:{})}})};
+ const inquiry=chunked(20000,false);assert.equal(inquiry.headers.get('content-length'),null);assert.equal((await routes.inquiries.POST(inquiry)).status,413);
+ assert.equal((await routes.admin.POST(chunked(40000,true),params('products'))).status,413);
+});

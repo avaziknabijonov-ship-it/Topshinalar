@@ -42,6 +42,9 @@ export async function receive(req:Request){
  let body:Uint8Array;try{body=await boundedBody(req,6*1024*1024)}catch{return json({error:'Payload limit'},413)}
  const nonce=await authenticateSync(req,body,env.CATALOG_SYNC_SECRET);if(!nonce)return json({error:'Unauthorized'},401);
  const database=db();
+ // Expired nonces are cleaned on every authenticated call, not only product upserts,
+ // so image/inventory-only traffic does not grow the table forever.
+ await database.prepare('DELETE FROM catalog_nonces WHERE expires<?').bind(Date.now()).run();
  if(await database.prepare('SELECT nonce FROM catalog_nonces WHERE nonce=?').bind(nonce).first())return json({error:'Replay'},409);
  let p:any;try{p=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body))}catch{return json({error:'JSON'},400)}
  if(!p||typeof p!=='object'||Array.isArray(p))return json({error:'Payload'},400);

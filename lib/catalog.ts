@@ -1,4 +1,4 @@
-import {publicProduct} from './catalog-sync';
+import {publicProduct,boundedBody} from './catalog-sync';
 import {autoProduct} from './product-auto';
 import {env} from 'cloudflare:workers';
 export const defaults={company:'TOPSHINALAR',phone:'',telegram:'',address:'',email:'',hours:'',aboutRu:'Шины для фур, тягачей и прицепов. Также предлагаем шины для спецтехники. Уверенность на каждом километре.',addressRu:'',hoursRu:'',about:'Furalar, tyagachlar va tirkamalar uchun shinalar. Maxsus texnika uchun ham shinalar taklif qilamiz. Ishonch har bir kilometrda.'};
@@ -6,14 +6,23 @@ export const defaultBanners=[{"id": "highway", "title": "Katta yuk mashinalari.\
 export function effectiveBanners(rows:any[]){if(!rows.length)return defaultBanners;const includesDefaults=rows.some(x=>defaultBanners.some(b=>b.id===x.id));return [...rows,...defaultBanners.filter(b=>includesDefaults&&!rows.some(x=>x.id===b.id))].sort((a,b)=>a.id==='highway'?-1:b.id==='highway'?1:(a.sort||0)-(b.sort||0));}
 export const db=()=>{if(!env.DB)throw new Error('Database unavailable');return env.DB};
 export async function list(kind:string){const r=await db().prepare('SELECT id,payload,updated_at FROM records WHERE kind=? ORDER BY updated_at DESC').bind(kind).all();return r.results.map((r:any)=>({...JSON.parse(r.payload),id:r.id}));}
-export async function catalog(){const [products,settings,banners]=await Promise.all([list('products'),list('settings'),list('banners')]);
- const enabled=await db().prepare('SELECT enabled FROM catalog_mode WHERE id=1').first();
- const replica=await db().prepare('SELECT payload,synced_at FROM catalog_replica').all();
+// The bot-sync tables come from migration 0001. If the code is deployed before that migration,
+// treat sync as not enabled instead of failing the whole public catalog and admin panel.
+const missingTable=(e:any)=>/no such table/i.test(String(e?.message||e));
+export async function replicaRows():Promise<{payload:any,synced_at:number}[]>{try{const r=await db().prepare('SELECT payload,synced_at FROM catalog_replica').all();return r.results.map((x:any)=>({payload:JSON.parse(x.payload),synced_at:x.synced_at}));}catch(e){if(missingTable(e))return [];throw e;}}
+export async function replicaEnabled(){try{return !!await db().prepare('SELECT enabled FROM catalog_mode WHERE id=1').first();}catch(e){if(missingTable(e))return false;throw e;}}
+export async function replicaHas(sourceProductId:string){try{return !!await db().prepare('SELECT source_product_id FROM catalog_replica WHERE source_product_id=?').bind(sourceProductId).first();}catch(e){if(missingTable(e))return false;throw e;}}
+const bySort=(a:any,b:any)=>(a.sort||0)-(b.sort||0)||String(a.name||'').localeCompare(String(b.name||''))||String(a.id).localeCompare(String(b.id));
+export async function catalog(){const [products,settings,banners,enabled,replica]=await Promise.all([list('products'),list('settings'),list('banners'),replicaEnabled(),replicaRows()]);
  const legacy=products.map(autoProduct).filter(x=>x.published&&(!enabled||!x.sample)).map(x=>({id:x.id,name:x.name,nameRu:x.nameRu,brand:x.brand,size:x.size,axle:x.axle,category:x.category,vehicle:x.vehicle,vehicleRu:x.vehicleRu,description:x.description,descriptionRu:x.descriptionRu,image:x.image,imageAuto:x.imageAuto,imageSample:x.imageSample,published:x.published,sample:x.sample,sourceUrl:x.sample?x.sourceUrl:undefined,priceCheckedAt:x.sample?x.priceCheckedAt:undefined,sort:x.sort,price:null,price_cents:x.currency==='USD'&&Number.isSafeInteger(x.price_cents)?x.price_cents:null,currency:'USD',price_unit:'cent',stock:Number.isSafeInteger(x.stock)?x.stock:null,available:Number.isSafeInteger(x.stock)?x.stock>0:null,price_review_required:x.currency!=='USD'}));
- return {products:[...legacy,...replica.results.map((r:any)=>publicProduct(JSON.parse(r.payload),r.synced_at)).filter(x=>x.published)].sort((a,b)=>(a.sort||0)-(b.sort||0)),settings:{...defaults,...settings[0]},banners:effectiveBanners(banners).filter(x=>x.published)};}
+ return {products:[...legacy,...replica.map(r=>publicProduct(r.payload,r.synced_at)).filter(x=>x.published)].sort(bySort),settings:{...defaults,...settings[0]},banners:effectiveBanners(banners).filter(x=>x.published)};}
 export function json(x:any,status=200){return Response.json(x,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})}
 export function admin(req:Request){return !!req.headers.get('oai-authenticated-user-id')&&!!env.ADMIN_EMAIL&&req.headers.get('oai-authenticated-user-email')?.toLowerCase()===env.ADMIN_EMAIL.toLowerCase();}
 export function sameOrigin(req:Request){return req.headers.get('origin')===new URL(req.url).origin;}
 export const text=(x:any,n=1000)=>typeof x==='string'?x.trim().slice(0,n):'';
 export function validImage(x:any){return typeof x==='string'&&(/^\/assets\/[a-zA-Z0-9._-]+$/.test(x)||/^\/media\/[a-f0-9-]+\.(png|jpg|webp)$/.test(x));}
-export async function save(kind:string,id:string,payload:any){await db().prepare('INSERT INTO records (id,kind,payload,updated_at) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at WHERE records.kind=excluded.kind').bind(id,kind,JSON.stringify(payload),Date.now()).run();}
+// Returns false when the id already belongs to another kind (records.id is the only primary key),
+// so callers can report the conflict instead of answering {ok:true} for a write that did not happen.
+export async function save(kind:string,id:string,payload:any){const r:any=await db().prepare('INSERT INTO records (id,kind,payload,updated_at) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at WHERE records.kind=excluded.kind').bind(id,kind,JSON.stringify(payload),Date.now()).run();const changes=r?.meta?.changes??r?.changes;return changes===undefined||Number(changes)>0;}
+// Reads a JSON object body with a hard byte limit, also when Content-Length is missing (chunked upload).
+export async function readJson(req:Request,limit:number):Promise<{ok:true,value:any}|{ok:false,status:number}>{let raw:Uint8Array;try{raw=await boundedBody(req,limit)}catch(e:any){return {ok:false,status:e?.message==='large'?413:400}}try{const value=JSON.parse(new TextDecoder().decode(raw));return value&&typeof value==='object'&&!Array.isArray(value)?{ok:true,value}:{ok:false,status:400}}catch{return {ok:false,status:400}}}
